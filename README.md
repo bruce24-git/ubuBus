@@ -42,4 +42,12 @@ Open `http://localhost:3000`. The backend serves the frontend automatically.
 - `PATCH /api/buses/:id/gps`
 - `/api/admin/*`
 
-Set `JWT_SECRET` and `PORT` in `backend/.env` for deployment. Demo data is stored in `backend/data.json`.
+Set `JWT_SECRET` and `PORT` in `backend/.env` for deployment. Demo seed data is stored in `backend/data.json`.
+The backend SQLite database is `backend/ububus.db`; initialize it from the seed data with:
+
+```sh
+cd backend
+node database.mjs
+```
+
+Database initialization requires Node.js 22.5 or newer. Set `UBUBUS_DB_PATH` to change the database file location. The initializer creates the schema and seeds an empty database once; it does not overwrite existing database records.
