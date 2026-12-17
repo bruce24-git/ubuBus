@@ -1,0 +1,80 @@
+{
+  "buses": [
+    {
+      "id": 1,
+      "plate": "RAE 101A",
+      "co": "Volcano",
+      "r": "A",
+      "dep": "07:00",
+      "price": 2500,
+      "seats": 30,
+      "i": 0,
+      "p": 0.3,
+      "st": "running"
+    },
+    {
+      "id": 2,
+      "plate": "RAF 220B",
+      "co": "RITCO",
+      "r": "A",
+      "dep": "09:30",
+      "price": 2300,
+      "seats": 30,
+      "i": 0,
+      "p": 0,
+      "st": "idle"
+    },
+    {
+      "id": 3,
+      "plate": "RAD 330C",
+      "co": "Horizon",
+      "r": "B",
+      "dep": "08:00",
+      "price": 2800,
+      "seats": 30,
+      "i": 0,
+      "p": 0.5,
+      "st": "running"
+    },
+    {
+      "id": 4,
+      "plate": "RAG 410D",
+      "co": "Volcano",
+      "r": "C",
+      "dep": "06:30",
+      "price": 3200,
+      "seats": 30,
+      "i": 1,
+      "p": 0.2,
+      "st": "running"
+    },
+    {
+      "id": 5,
+      "plate": "RAB 515E",
+      "co": "Stella",
+      "r": "D",
+      "dep": "10:00",
+      "price": 2600,
+      "seats": 30,
+      "i": 0,
+      "p": 0,
+      "st": "idle"
+    },
+    {
+      "id": 6,
+      "plate": "RAH 620F",
+      "co": "Horizon",
+      "r": "B",
+      "dep": "13:00",
+      "price": 2800,
+      "seats": 30,
+      "i": 0,
+      "p": 0,
+      "st": "idle"
+    }
+  ],
+  "users": [],
+  "tickets": [],
+  "nextBusId": 7,
+  "nextTicketSequence": 1
+}

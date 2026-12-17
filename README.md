@@ -42,7 +42,7 @@ Open `http://localhost:3000`. The backend serves the frontend automatically.
 - `PATCH /api/buses/:id/gps`
 - `/api/admin/*`
 
-Set `JWT_SECRET` and `PORT` in `backend/.env` for deployment. Demo seed data is stored in `backend/data.json`.
+Set `JWT_SECRET` and `PORT` in `backend/.env` for deployment. Safe sample bus data is stored in `backend/seed-data.json`; it contains no user credentials.
 The backend SQLite database is `backend/ububus.db`; initialize it from the seed data with:
 
 ```sh
