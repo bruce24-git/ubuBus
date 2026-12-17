@@ -167,7 +167,7 @@ async function openPostgresDatabase(connectionString) {
   const pool = new Pool({ connectionString, max: 5 });
   const database = createPostgresAdapter(pool);
   try {
-    await database.query(readFileSync(join(backendDirectory, 'schema.postgres.sql'), 'utf8'));
+    await pool.query(readFileSync(join(backendDirectory, 'schema.postgres.sql'), 'utf8'));
     await database.query(
       'ALTER TABLE buses ADD COLUMN IF NOT EXISTS gps_accuracy DOUBLE PRECISION CHECK (gps_accuracy IS NULL OR gps_accuracy >= 0)',
     );
