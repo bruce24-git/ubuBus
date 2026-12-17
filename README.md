@@ -15,12 +15,7 @@ npm install
 npm start
 ```
 
-Open `http://localhost:3000`. The backend serves the frontend automatically.
-
-## Demo logins
-
-- Driver: `D001 / 1234` (also `D002 / 4321`, `D003 / 2468`)
-- Admin: `A001 / 9999`
+Open `http://localhost:3000`. Express serves the frontend and the API from the same origin. On a new database, use the Admin tab to create the first administrator; then create driver accounts from the admin dashboard. Demo PINs are not hard-coded into the seed data.
 
 ## Views
 
@@ -32,22 +27,26 @@ Open `http://localhost:3000`. The backend serves the frontend automatically.
 ## API
 
 - `GET /api/health`
+- `GET /api/bootstrap`
 - `GET /api/buses`
 - `GET /api/buses/search?from=Kigali&to=Huye`
 - `POST /api/tickets`
 - `GET /api/tickets/:code`
 - `POST /api/tickets/:code/pay`
 - `POST /api/auth/login`
+- `POST /api/setup/admin` (only before an admin exists)
 - `PATCH /api/buses/:id/status`
 - `PATCH /api/buses/:id/gps`
-- `/api/admin/*`
+- `GET /api/driver/data` (authenticated driver)
+- `/api/admin/*` (authenticated admin)
 
-Set `JWT_SECRET` and `PORT` in `backend/.env` for deployment. Safe sample bus data is stored in `backend/seed-data.json`; it contains no user credentials.
-The backend SQLite database is `backend/ububus.db`; initialize it from the seed data with:
+Ticket payment is simulated; connect a payment provider before accepting real payments. API sessions are in-memory and expire after eight hours. Set `PORT` in `backend/.env` if needed. Safe sample bus data is stored in `backend/seed-data.json`; it contains no user credentials.
+
+The backend SQLite database is `backend/ububus.db`. To initialize it without starting the web server:
 
 ```sh
 cd backend
-node database.mjs
+npm run db:init
 ```
 
 Database initialization requires Node.js 22.5 or newer. Set `UBUBUS_DB_PATH` to change the database file location. The initializer creates the schema and seeds an empty database once; it does not overwrite existing database records.

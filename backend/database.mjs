@@ -107,6 +107,10 @@ export function openDatabase(path = databasePath) {
   const database = new DatabaseSync(path);
   database.exec('PRAGMA foreign_keys = ON');
   database.exec(readFileSync(join(backendDirectory, 'schema.sql'), 'utf8'));
+  const busColumns = database.prepare('PRAGMA table_info(buses)').all();
+  if (!busColumns.some(column => column.name === 'gps_accuracy')) {
+    database.exec('ALTER TABLE buses ADD COLUMN gps_accuracy REAL CHECK (gps_accuracy IS NULL OR gps_accuracy >= 0)');
+  }
 
   const counts = database.prepare(`
     SELECT

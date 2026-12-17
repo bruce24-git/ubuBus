@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS buses (
     CHECK (status IN ('running', 'idle', 'lunch', 'closed')),
   latitude REAL,
   longitude REAL,
+  gps_accuracy REAL CHECK (gps_accuracy IS NULL OR gps_accuracy >= 0),
   CHECK ((latitude IS NULL AND longitude IS NULL)
     OR (latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180))
 );
@@ -58,6 +59,7 @@ CREATE TABLE IF NOT EXISTS tickets (
 
 CREATE INDEX IF NOT EXISTS tickets_bus_id_idx ON tickets(bus_id);
 CREATE INDEX IF NOT EXISTS tickets_passenger_phone_idx ON tickets(passenger_phone);
+CREATE UNIQUE INDEX IF NOT EXISTS tickets_bus_seat_idx ON tickets(bus_id, seat_number);
 
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
