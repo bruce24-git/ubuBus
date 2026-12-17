@@ -27,7 +27,8 @@ function isUniqueConstraint(error) {
   return error?.errcode === 2067
     || error?.errcode === 1555
     || error?.code === 'SQLITE_CONSTRAINT_UNIQUE'
-    || error?.code === 'SQLITE_CONSTRAINT_PRIMARYKEY';
+    || error?.code === 'SQLITE_CONSTRAINT_PRIMARYKEY'
+    || error?.code === '23505';
 }
 
 function validatePhone(value) {
@@ -59,17 +60,17 @@ function ticketFromRow(row) {
 }
 
 function makeDatabaseApi(database) {
-  const busRows = database.prepare(`
+  const busQuery = `
     SELECT b.*,
       (SELECT COUNT(*) FROM tickets t
        WHERE t.bus_id = b.id AND t.payment_status != 'cancelled') AS sold
     FROM buses b
     ORDER BY b.id
-  `);
-  const ticketsForBus = database.prepare(`
+  `;
+  const ticketsForBus = `
     SELECT * FROM tickets WHERE bus_id = ? AND payment_status != 'cancelled'
     ORDER BY seat_number
-  `);
+  `;
 
   function busFromRow(row) {
     const gps = row.latitude === null || row.latitude === undefined
@@ -87,31 +88,33 @@ function makeDatabaseApi(database) {
       p: row.progress,
       st: row.status,
       gps,
-      sold: row.sold,
-      left: Math.max(0, row.capacity - row.sold),
+      sold: Number(row.sold),
+      left: Math.max(0, row.capacity - Number(row.sold)),
     };
   }
 
-  function listBuses() {
-    return busRows.all().map(busFromRow);
+  async function listBuses() {
+    const { rows } = await database.query(busQuery);
+    return rows.map(busFromRow);
   }
 
-  function getBus(id) {
-    const row = busRows.all().find(bus => bus.id === id);
-    return row ? busFromRow(row) : null;
+  async function getBus(id) {
+    const { rows } = await database.query(`${busQuery.replace('ORDER BY b.id', 'WHERE b.id = ?')}`, [id]);
+    return rows[0] ? busFromRow(rows[0]) : null;
   }
 
-  function listTickets(busId) {
-    const rows = busId === undefined
-      ? database.prepare('SELECT * FROM tickets ORDER BY created_at DESC').all()
-      : ticketsForBus.all(busId);
+  async function listTickets(busId) {
+    const { rows } = busId === undefined
+      ? await database.query('SELECT * FROM tickets ORDER BY created_at DESC')
+      : await database.query(ticketsForBus, [busId]);
     return rows.map(ticketFromRow);
   }
 
-  function listUsers() {
-    return database.prepare(`
+  async function listUsers() {
+    const { rows } = await database.query(`
       SELECT id, name, role, phone, bus_id FROM users ORDER BY role, id
-    `).all().map(row => ({
+    `);
+    return rows.map(row => ({
       id: row.id,
       n: row.name,
       ro: row.role,
@@ -166,19 +169,21 @@ function makeDatabaseApi(database) {
 
   app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'UbuBus API' }));
 
-  app.get('/api/bootstrap', (_req, res) => {
-    const needsAdmin = database.prepare(
+  app.get('/api/bootstrap', async (_req, res) => {
+    const { rows } = await database.query(
       "SELECT COUNT(*) AS count FROM users WHERE role = 'Admin'",
-    ).get().count === 0;
-    res.json({ buses: listBuses(), routes, needsAdmin });
+    );
+    const buses = await listBuses();
+    res.json({ buses, routes, needsAdmin: Number(rows[0].count) === 0 });
   });
 
-  app.get('/api/buses', (_req, res) => res.json(listBuses()));
+  app.get('/api/buses', async (_req, res) => res.json(await listBuses()));
 
-  app.get('/api/buses/search', (req, res) => {
+  app.get('/api/buses/search', async (req, res) => {
     const from = String(req.query.from || '');
     const to = String(req.query.to || '');
-    const results = listBuses().filter(bus => {
+    const buses = await listBuses();
+    const results = buses.filter(bus => {
       const stops = routes[bus.r];
       return ['running', 'idle'].includes(bus.st)
         && bus.left > 0
@@ -193,11 +198,11 @@ function makeDatabaseApi(database) {
     res.json(results);
   });
 
-  app.get('/api/setup/status', (_req, res) => {
-    const count = database.prepare(
+  app.get('/api/setup/status', async (_req, res) => {
+    const { rows } = await database.query(
       "SELECT COUNT(*) AS count FROM users WHERE role = 'Admin'",
-    ).get().count;
-    res.json({ needsAdmin: count === 0 });
+    );
+    res.json({ needsAdmin: Number(rows[0].count) === 0 });
   });
 
   app.post('/api/setup/admin', async (req, res) => {
@@ -208,26 +213,25 @@ function makeDatabaseApi(database) {
     if (!/^\d{4}$/.test(pin)) throw httpError(400, 'PIN must contain exactly 4 digits');
 
     const pinHash = await bcrypt.hash(pin, 10);
-    database.exec('BEGIN IMMEDIATE');
-    try {
-      const exists = database.prepare(
+    await database.transaction(async transaction => {
+      const { rows } = await transaction.query(
         "SELECT 1 FROM users WHERE role = 'Admin' LIMIT 1",
-      ).get();
-      if (exists) throw httpError(409, 'An administrator account has already been created');
-      database.prepare(`
+      );
+      if (rows[0]) throw httpError(409, 'An administrator account has already been created');
+      await transaction.query(`
         INSERT INTO users (id, name, role, phone, bus_id, pin_hash)
         VALUES ('A001', ?, 'Admin', ?, NULL, ?)
-      `).run(name, phone, pinHash);
-      database.exec('COMMIT');
-    } catch (error) {
-      database.exec('ROLLBACK');
-      if (isUniqueConstraint(error)) {
-        throw httpError(409, 'That phone number is already registered');
-      }
+      `, [name, phone, pinHash]);
+    }).catch(error => {
+      if (isUniqueConstraint(error)) throw httpError(409, 'That phone number is already registered');
       throw error;
-    }
+    });
 
-    const user = database.prepare('SELECT id, name, role, phone FROM users WHERE id = ?').get('A001');
+    const { rows } = await database.query(
+      'SELECT id, name, role, phone FROM users WHERE id = ?',
+      ['A001'],
+    );
+    const user = rows[0];
     res.status(201).json({
       token: issueSession(user),
       user: { id: user.id, n: user.name, ro: user.role, ph: user.phone },
@@ -246,7 +250,11 @@ function makeDatabaseApi(database) {
     if (!/^(Admin|Driver)$/.test(role) || !/^\d{4}$/.test(pin)) {
       throw httpError(401, 'Wrong ID or key pass');
     }
-    const row = database.prepare('SELECT * FROM users WHERE id = ? AND role = ?').get(id, role);
+    const { rows } = await database.query(
+      'SELECT * FROM users WHERE id = ? AND role = ?',
+      [id, role],
+    );
+    const row = rows[0];
     const valid = row && await bcrypt.compare(pin, row.pin_hash);
     if (!valid) {
       const recentFailures = attempts && Date.now() - attempts.startedAt < 30_000
@@ -272,7 +280,7 @@ function makeDatabaseApi(database) {
     });
   });
 
-  app.post('/api/tickets', (req, res) => {
+  app.post('/api/tickets', async (req, res) => {
     const busId = Number(req.body.busId);
     const name = requireText(req.body.name, 'Name');
     const phone = String(req.body.phone || '');
@@ -282,9 +290,9 @@ function makeDatabaseApi(database) {
     const dropoff = requireText(req.body.dropoff, 'Drop-off location', 120);
     if (!validatePhone(phone)) throw httpError(400, 'Enter a valid Rwanda mobile number');
 
-    database.exec('BEGIN IMMEDIATE');
-    try {
-      const row = database.prepare('SELECT * FROM buses WHERE id = ?').get(busId);
+    const ticket = await database.transaction(async transaction => {
+      const busResult = await transaction.query('SELECT * FROM buses WHERE id = ?', [busId]);
+      const row = busResult.rows[0];
       if (!row) throw httpError(404, 'Bus not found');
       const stops = routes[row.route_code];
       const fromIndex = stops.indexOf(from);
@@ -296,76 +304,83 @@ function makeDatabaseApi(database) {
         throw httpError(409, 'This bus is no longer available for that trip');
       }
 
-      const sold = database.prepare(`
+      const soldResult = await transaction.query(`
         SELECT COUNT(*) AS count FROM tickets
         WHERE bus_id = ? AND payment_status != 'cancelled'
-      `).get(busId).count;
+      `, [busId]);
+      const sold = Number(soldResult.rows[0].count);
       if (sold >= row.capacity) throw httpError(409, 'This bus is full');
 
       const code = `RB${randomBytes(12).toString('hex').toUpperCase()}`;
       const fare = row.price_per_stop * (toIndex - fromIndex);
-      database.prepare(`
+      await transaction.query(`
         INSERT INTO tickets (
           code, passenger_name, passenger_phone, bus_id, from_district, to_district,
           pickup_location, dropoff_location, seat_number, fare, payment_status
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-      `).run(code, name, phone, busId, from, to, pickup, dropoff, sold + 1, fare);
-      const ticket = database.prepare('SELECT * FROM tickets WHERE code = ?').get(code);
-      database.exec('COMMIT');
-      res.status(201).json(ticketFromRow(ticket));
-    } catch (error) {
-      database.exec('ROLLBACK');
-      throw error;
-    }
+      `, [code, name, phone, busId, from, to, pickup, dropoff, sold + 1, fare]);
+      const insertedTicket = await transaction.query(
+        'SELECT * FROM tickets WHERE code = ?',
+        [code],
+      );
+      return insertedTicket.rows[0];
+    });
+    res.status(201).json(ticketFromRow(ticket));
   });
 
-  app.post('/api/tickets/:code/pay', (req, res) => {
+  app.post('/api/tickets/:code/pay', async (req, res) => {
     const code = String(req.params.code).toUpperCase();
-    const result = database.prepare(`
+    const result = await database.query(`
       UPDATE tickets SET payment_status = 'paid'
       WHERE code = ? AND payment_status = 'pending'
-    `).run(code);
-    const ticket = database.prepare('SELECT * FROM tickets WHERE code = ?').get(code);
+    `, [code]);
+    const { rows } = await database.query('SELECT * FROM tickets WHERE code = ?', [code]);
+    const ticket = rows[0];
     if (!ticket) throw httpError(404, 'Ticket not found');
-    if (result.changes === 0 && ticket.payment_status !== 'paid') {
+    if (result.rowCount === 0 && ticket.payment_status !== 'paid') {
       throw httpError(409, 'Ticket cannot be paid');
     }
     res.json(ticketFromRow(ticket));
   });
 
-  app.get('/api/tickets/:code', (req, res) => {
-    const row = database.prepare('SELECT * FROM tickets WHERE code = ?').get(
-      String(req.params.code).toUpperCase(),
+  app.get('/api/tickets/:code', async (req, res) => {
+    const { rows } = await database.query(
+      'SELECT * FROM tickets WHERE code = ?',
+      [String(req.params.code).toUpperCase()],
     );
+    const row = rows[0];
     if (!row) throw httpError(404, 'Ticket not found');
     res.json(ticketFromRow(row));
   });
 
-  app.get('/api/admin/data', requireRole('Admin'), (_req, res) => {
-    res.json({ buses: listBuses(), users: listUsers(), tickets: listTickets() });
+  app.get('/api/admin/data', requireRole('Admin'), async (_req, res) => {
+    const [buses, users, tickets] = await Promise.all([
+      listBuses(), listUsers(), listTickets(),
+    ]);
+    res.json({ buses, users, tickets });
   });
 
-  app.get('/api/driver/data', requireRole('Driver'), (req, res) => {
-    const bus = getBus(req.user.bus);
+  app.get('/api/driver/data', requireRole('Driver'), async (req, res) => {
+    const bus = await getBus(req.user.bus);
     res.json({
       bus,
-      tickets: bus ? listTickets(bus.id) : [],
+      tickets: bus ? await listTickets(bus.id) : [],
     });
   });
 
-  app.patch('/api/buses/:id/status', requireRole('Driver'), (req, res) => {
+  app.patch('/api/buses/:id/status', requireRole('Driver'), async (req, res) => {
     const id = Number(req.params.id);
-    const bus = getBus(id);
+    const bus = await getBus(id);
     if (!bus) throw httpError(404, 'Bus not found');
     checkDriverBus(req, bus);
     if (!validStatuses.has(req.body.status)) throw httpError(400, 'Invalid bus status');
-    database.prepare('UPDATE buses SET status = ? WHERE id = ?').run(req.body.status, id);
-    res.json(getBus(id));
+    await database.query('UPDATE buses SET status = ? WHERE id = ?', [req.body.status, id]);
+    res.json(await getBus(id));
   });
 
-  app.patch('/api/buses/:id/gps', requireRole('Driver'), (req, res) => {
+  app.patch('/api/buses/:id/gps', requireRole('Driver'), async (req, res) => {
     const id = Number(req.params.id);
-    const bus = getBus(id);
+    const bus = await getBus(id);
     if (!bus) throw httpError(404, 'Bus not found');
     checkDriverBus(req, bus);
 
@@ -393,11 +408,11 @@ function makeDatabaseApi(database) {
       throw httpError(400, 'Invalid bus status');
     }
 
-    database.prepare(`
+    await database.query(`
       UPDATE buses SET latitude = ?, longitude = ?, gps_accuracy = ?,
         current_stop_index = ?, progress = ?, status = COALESCE(?, status)
       WHERE id = ?
-    `).run(
+    `, [
       clear ? null : latitude,
       clear ? null : longitude,
       clear ? null : accuracy,
@@ -405,11 +420,11 @@ function makeDatabaseApi(database) {
       progress,
       req.body.status ?? null,
       id,
-    );
-    res.json(getBus(id));
+    ]);
+    res.json(await getBus(id));
   });
 
-  app.post('/api/admin/buses', requireRole('Admin'), (req, res) => {
+  app.post('/api/admin/buses', requireRole('Admin'), async (req, res) => {
     const plate = requireText(req.body.plate, 'Plate', 20).toUpperCase();
     const company = requireText(req.body.company, 'Company', 80);
     const route = String(req.body.route || '');
@@ -420,16 +435,17 @@ function makeDatabaseApi(database) {
     if (!/^\d{2}:\d{2}$/.test(departure)) throw httpError(400, 'Enter a valid departure time');
     if (!Number.isInteger(price) || price < 0) throw httpError(400, 'Price must be a non-negative whole number');
     if (!Number.isInteger(seats) || seats < 1) throw httpError(400, 'Seat capacity must be at least one');
-    const id = database.prepare(`
+    const result = await database.query(`
       INSERT INTO buses (plate, company, route_code, departure_time, price_per_stop, capacity)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(plate, company, route, departure, price, seats).lastInsertRowid;
-    res.status(201).json(getBus(Number(id)));
+      RETURNING id
+    `, [plate, company, route, departure, price, seats]);
+    res.status(201).json(await getBus(Number(result.insertId)));
   });
 
-  app.patch('/api/admin/buses/:id', requireRole('Admin'), (req, res) => {
+  app.patch('/api/admin/buses/:id', requireRole('Admin'), async (req, res) => {
     const id = Number(req.params.id);
-    const bus = getBus(id);
+    const bus = await getBus(id);
     if (!bus) throw httpError(404, 'Bus not found');
     const price = req.body.price === undefined ? bus.price : Number(req.body.price);
     const seats = req.body.seats === undefined ? bus.seats : Number(req.body.seats);
@@ -437,20 +453,21 @@ function makeDatabaseApi(database) {
     if (!Number.isInteger(seats) || seats < bus.sold || seats < 1) {
       throw httpError(400, 'Seat capacity cannot be below seats already booked');
     }
-    database.prepare(`
+    await database.query(`
       UPDATE buses SET price_per_stop = ?, capacity = ? WHERE id = ?
-    `).run(price, seats, id);
-    res.json(getBus(id));
+    `, [price, seats, id]);
+    res.json(await getBus(id));
   });
 
-  app.delete('/api/admin/buses/:id', requireRole('Admin'), (req, res) => {
+  app.delete('/api/admin/buses/:id', requireRole('Admin'), async (req, res) => {
     const id = Number(req.params.id);
-    if (!getBus(id)) throw httpError(404, 'Bus not found');
-    const assigned = database.prepare(
+    if (!await getBus(id)) throw httpError(404, 'Bus not found');
+    const { rows } = await database.query(
       "SELECT 1 FROM users WHERE role = 'Driver' AND bus_id = ? LIMIT 1",
-    ).get(id);
-    if (assigned) throw httpError(409, 'Reassign this bus’s driver before removing the bus');
-    database.prepare('DELETE FROM buses WHERE id = ?').run(id);
+      [id],
+    );
+    if (rows[0]) throw httpError(409, 'Reassign this bus’s driver before removing the bus');
+    await database.query('DELETE FROM buses WHERE id = ?', [id]);
     res.status(204).end();
   });
 
@@ -463,40 +480,45 @@ function makeDatabaseApi(database) {
     if (!/^\d{4}$/.test(pin)) throw httpError(400, 'PIN must contain exactly 4 digits');
     if (!['Admin', 'Driver'].includes(role)) throw httpError(400, 'Select a valid staff role');
     const busId = role === 'Driver' ? Number(req.body.bus) : null;
-    if (role === 'Driver' && !getBus(busId)) throw httpError(400, 'Select a valid bus');
+    if (role === 'Driver' && !await getBus(busId)) throw httpError(400, 'Select a valid bus');
     const prefix = role === 'Driver' ? 'D' : 'A';
-    const existing = new Set(database.prepare(
+    const { rows } = await database.query(
       'SELECT id FROM users WHERE role = ?',
-    ).all(role).map(row => row.id));
+      [role],
+    );
+    const existing = new Set(rows.map(row => row.id));
     let sequence = 1;
     while (existing.has(`${prefix}${String(sequence).padStart(3, '0')}`)) sequence += 1;
     const id = `${prefix}${String(sequence).padStart(3, '0')}`;
     const pinHash = await bcrypt.hash(pin, 10);
-    database.prepare(`
+    await database.query(`
       INSERT INTO users (id, name, role, phone, bus_id, pin_hash)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, name, role, phone, busId, pinHash);
+    `, [id, name, role, phone, busId, pinHash]);
     res.status(201).json({ id, n: name, ro: role, ph: phone, bus: busId ?? undefined });
   });
 
   app.patch('/api/admin/users/:id', requireRole('Admin'), async (req, res) => {
     const id = String(req.params.id).toUpperCase();
-    const user = database.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    const { rows: userRows } = await database.query('SELECT * FROM users WHERE id = ?', [id]);
+    const user = userRows[0];
     if (!user || !['Admin', 'Driver'].includes(user.role)) throw httpError(404, 'Staff user not found');
     if (user.role === 'Driver' && req.body.bus !== undefined) {
       const busId = Number(req.body.bus);
-      if (!getBus(busId)) throw httpError(400, 'Select a valid bus');
-      database.prepare('UPDATE users SET bus_id = ? WHERE id = ?').run(busId, id);
+      if (!await getBus(busId)) throw httpError(400, 'Select a valid bus');
+      await database.query('UPDATE users SET bus_id = ? WHERE id = ?', [busId, id]);
     }
     if (req.body.pin !== undefined) {
       const pin = String(req.body.pin);
       if (!/^\d{4}$/.test(pin)) throw httpError(400, 'PIN must contain exactly 4 digits');
       const pinHash = await bcrypt.hash(pin, 10);
-      database.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(pinHash, id);
+      await database.query('UPDATE users SET pin_hash = ? WHERE id = ?', [pinHash, id]);
     }
-    const updated = database.prepare(
+    const { rows: updatedRows } = await database.query(
       'SELECT id, name, role, phone, bus_id FROM users WHERE id = ?',
-    ).get(id);
+      [id],
+    );
+    const updated = updatedRows[0];
     res.json({
       id: updated.id,
       n: updated.name,
@@ -506,13 +528,14 @@ function makeDatabaseApi(database) {
     });
   });
 
-  app.delete('/api/admin/users/:id', requireRole('Admin'), (req, res) => {
+  app.delete('/api/admin/users/:id', requireRole('Admin'), async (req, res) => {
     const id = String(req.params.id).toUpperCase();
     if (id === req.user.id) throw httpError(409, 'You cannot remove your own account');
-    const result = database.prepare(
+    const result = await database.query(
       "DELETE FROM users WHERE id = ? AND role IN ('Admin', 'Driver')",
-    ).run(id);
-    if (!result.changes) throw httpError(404, 'Staff user not found');
+      [id],
+    );
+    if (!result.rowCount) throw httpError(404, 'Staff user not found');
     res.status(204).end();
   });
 
@@ -530,13 +553,10 @@ function makeDatabaseApi(database) {
   return app;
 }
 
-function advanceTrips(database) {
-  const buses = database.prepare(`
+async function advanceTrips(database) {
+  const { rows: buses } = await database.query(`
     SELECT id, route_code, current_stop_index, progress FROM buses
     WHERE status = 'running' AND latitude IS NULL
-  `).all();
-  const update = database.prepare(`
-    UPDATE buses SET current_stop_index = ?, progress = ?, status = ? WHERE id = ?
   `);
   for (const bus of buses) {
     const stopCount = routes[bus.route_code].length;
@@ -551,20 +571,26 @@ function advanceTrips(database) {
         status = 'idle';
       }
     }
-    update.run(index, progress, status, bus.id);
+    await database.query(
+      'UPDATE buses SET current_stop_index = ?, progress = ?, status = ? WHERE id = ?',
+      [index, progress, status, bus.id],
+    );
   }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const database = openDatabase();
+  const database = await openDatabase();
   const app = makeDatabaseApi(database);
   const port = Number(process.env.PORT || 3000);
+  let advancing = false;
   const timer = setInterval(() => {
-    try {
-      advanceTrips(database);
-    } catch (error) {
+    if (advancing) return;
+    advancing = true;
+    advanceTrips(database).catch(error => {
       console.error('Unable to update bus trip progress:', error);
-    }
+    }).finally(() => {
+      advancing = false;
+    });
   }, 2000);
   timer.unref();
   app.listen(port, () => {

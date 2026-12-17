@@ -42,11 +42,15 @@ Open `http://localhost:3000`. Express serves the frontend and the API from the s
 
 Ticket payment is simulated; connect a payment provider before accepting real payments. API sessions are in-memory and expire after eight hours. Set `PORT` in `backend/.env` if needed. Safe sample bus data is stored in `backend/seed-data.json`; it contains no user credentials.
 
-The backend SQLite database is `backend/ububus.db`. To initialize it without starting the web server:
+By default, the backend uses SQLite at `backend/ububus.db`. If `DATABASE_URL` is set, it connects to PostgreSQL instead and creates the schema automatically. Keep database connection strings in environment variables; never commit them.
+
+To initialize the local SQLite database without starting the web server:
 
 ```sh
 cd backend
 npm run db:init
 ```
 
-Database initialization requires Node.js 22.5 or newer. Set `UBUBUS_DB_PATH` to change the database file location. The initializer creates the schema and seeds an empty database once; it does not overwrite existing database records.
+Database initialization requires Node.js 22.5 or newer. Set `UBUBUS_DB_PATH` to change the local SQLite file location. The initializer creates the schema and seeds an empty database once; it does not overwrite existing database records.
+
+For Render, create a Web Service from this repository with root directory `backend`, build command `npm install`, and start command `npm start`. Add `DATABASE_URL` using the PostgreSQL database's internal connection string. A Free Render Postgres database expires after 30 days; use a paid database for long-term data.

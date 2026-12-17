@@ -3,7 +3,7 @@ import { after, test } from 'node:test';
 import { openDatabase } from '../database.mjs';
 import { makeDatabaseApi } from '../server.mjs';
 
-const database = openDatabase(':memory:');
+const database = await openDatabase(':memory:');
 const server = makeDatabaseApi(database).listen(0);
 await new Promise((resolve, reject) => {
   server.once('listening', resolve);
@@ -13,7 +13,7 @@ const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
 after(async () => {
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  database.close();
+  await database.close();
 });
 
 async function request(path, { method = 'GET', body, token } = {}) {
@@ -53,6 +53,21 @@ test('frontend API persists bookings and enforces staff roles', async () => {
   });
   assert.equal(adminLogin.response.status, 200);
   const adminToken = adminLogin.data.token;
+
+  const createdBus = await request('/api/admin/buses', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      plate: 'RAB 999Z',
+      company: 'Test Bus',
+      route: 'B',
+      departure: '11:00',
+      price: 1800,
+      seats: 24,
+    },
+  });
+  assert.equal(createdBus.response.status, 201);
+  assert.equal(createdBus.data.id, 7);
 
   const createdDriver = await request('/api/admin/users', {
     method: 'POST',
@@ -126,8 +141,23 @@ test('frontend API persists bookings and enforces staff roles', async () => {
   });
   assert.equal(status.data.st, 'lunch');
 
+  const gps = await request('/api/buses/2/gps', {
+    method: 'PATCH',
+    token: driverToken,
+    body: {
+      latitude: -1.9441,
+      longitude: 30.0619,
+      accuracy: 5,
+      currentStopIndex: 0,
+      progress: 0.1,
+      status: 'running',
+    },
+  });
+  assert.deepEqual(gps.data.gps, { pos: [-1.9441, 30.0619], acc: 5 });
+
   const adminData = await request('/api/admin/data', { token: adminToken });
   assert.equal(adminData.data.buses.find(bus => bus.id === 2).sold, 1);
+  assert.equal(adminData.data.buses.some(bus => bus.id === 7), true);
   assert.equal(adminData.data.tickets.length, 1);
   assert.equal(adminData.data.users.some(user => 'pin_hash' in user), false);
 
